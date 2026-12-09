@@ -147,3 +147,25 @@ test('writer rejects data outside the representation bounds', () => {
   assert.throws(() => encodeCapture(session, [{ ...events[1], call: 0 }]), { code: 'ENCODE' });
   assert.throws(() => encodeCapture(session, [{ ...events[0], artifact: 'missing' }]), { code: 'ENCODE' });
 });
+
+test('sampling frames are lane events and the disable frame carries an empty payload', async () => {
+  const sampled = [
+    { kind: 'sample-enable', time: 1n, lane: 4, intervalNs: 500n },
+    { kind: 'sample', time: 2n, lane: 4, pc: bias },
+    { kind: 'sample-disable', time: 3n, lane: 4 },
+  ];
+  const bytes = encodeCapture(session, sampled);
+  const decoded = [];
+  await readCapture(chunksOf(bytes, 17), { onEvent: event => decoded.push(event) });
+  assert.deepEqual(decoded.map(event => [event.kind, event.lane]), [
+    ['sample-enable', 4], ['sample', 4], ['sample-disable', 4],
+  ]);
+  assert.throws(
+    () => encodeCapture(session, [{ ...sampled[0], lane: 0 }]),
+    { code: 'LANE' },
+  );
+  assert.throws(
+    () => encodeCapture(session, [{ kind: 'sample', time: 1n, lane: 1, pc: 1n << 64n }]),
+    { code: 'ENCODE' },
+  );
+});

@@ -1,5 +1,6 @@
 import { requireEvidence } from '../errors.js';
 import { MapTimeline, addressText } from './mappings.js';
+import { SamplingLedger } from './sampling.js';
 
 const MAX_LANES = 2048;
 const MAX_DEPTH = 512;
@@ -70,17 +71,25 @@ function callResult(frame, endSeq, end, inclusive, status) {
 
 export class Replay {
   #lanes = new Map();
+  #laneIds = new Set();
   #diagnostics = [];
   #calls = [];
 
   constructor(artifacts) {
     this.maps = new MapTimeline(artifacts);
+    this.sampling = new SamplingLedger(this.maps, id => this.#reserveLane(id));
+  }
+
+  #reserveLane(id) {
+    if (this.#laneIds.has(id)) return;
+    requireEvidence(this.#laneIds.size < MAX_LANES, 'LANE_LIMIT', 'Excess capture lanes', { lane: id });
+    this.#laneIds.add(id);
   }
 
   #lane(id) {
     let lane = this.#lanes.get(id);
     if (!lane) {
-      requireEvidence(this.#lanes.size < MAX_LANES, 'LANE_LIMIT', 'Excess capture lanes', { lane: id });
+      this.#reserveLane(id);
       lane = new Lane(id);
       this.#lanes.set(id, lane);
     }
@@ -129,6 +138,7 @@ export class Replay {
     lane.lostFrames += event.dropped;
     this.#diagnose(event, 'reported-loss', { dropped: event.dropped });
     this.#interrupt(lane, event, 'capture-loss');
+    this.sampling.interrupt(event, 'capture-loss');
   }
 
   #unmap(event) {
@@ -161,6 +171,15 @@ export class Replay {
       case 'loss':
         this.#loss(lane, event);
         break;
+      case 'sample':
+        this.sampling.sample(event);
+        break;
+      case 'sample-enable':
+        this.sampling.enable(event);
+        break;
+      case 'sample-disable':
+        this.sampling.disable(event);
+        break;
       default:
         throw new Error('Replay received an unknown event kind');
     }
@@ -183,6 +202,7 @@ export class Replay {
         lossEpochs: lane.epoch,
         dropped: lane.lostFrames,
       })),
+      ...this.sampling.finish(evidence),
     };
   }
 }

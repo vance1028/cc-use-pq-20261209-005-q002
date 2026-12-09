@@ -22,7 +22,7 @@ function originalArtifacts(report) {
 
 function inspectArchive(item) {
   const { digest, report } = item;
-  const { evidence, coverage, workload } = report;
+  const { evidence, coverage, workload, sampling } = report;
   return {
     status: 'verified-snapshot',
     session: evidence.session,
@@ -30,6 +30,8 @@ function inspectArchive(item) {
     captureSha256: evidence.captureSha256,
     workload,
     evidenceState: coverage.state,
+    samplingPoints: sampling?.totals?.points ?? 0,
+    samplingSegments: sampling?.totals?.segments ?? 0,
     artifacts: originalArtifacts(report),
   };
 }

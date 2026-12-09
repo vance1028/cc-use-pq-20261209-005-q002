@@ -22,6 +22,7 @@ function report(session = a) {
     evidence: { session, clock: 'monotonic-ns', events: 9 },
     counts: { complete: 3 },
     coverage: { state: 'complete', notices: [] },
+    sampling: { totals: { segments: 0, points: 0, byStatus: {} }, lanes: [] },
     lanes: [{ lane: 1 }],
     calls: [
       { entrySeq: 2, lane: 1 },
@@ -29,6 +30,8 @@ function report(session = a) {
       { entrySeq: 4, lane: 1 },
     ],
     mappings: [{ instance: 1, loadSeq: 1 }],
+    samples: [],
+    sampleSegments: [],
     diagnostics: [],
     metrics: [],
   };
@@ -110,6 +113,25 @@ test('diagnostics with the same sequence stay together across archive pages', ()
   assert.equal(page.nextAfter, 5);
   assert.deepEqual(pageOf(snapshot, 'diagnostics', { after: 5 }).items, [source.diagnostics[2]]);
   assert.throws(() => pageOf(snapshot, 'mappings', { lane: 3 }), { code: 'QUERY' });
+});
+
+test('sampling views page by their own cursors and keep lane filters on points only', () => {
+  const source = report();
+  source.samples = [
+    { sample: 1, segment: 1, lane: 1, seq: 2, timeNs: '2', pc: '0x10', resolution: { status: 'resolved' } },
+    { sample: 2, segment: 1, lane: 2, seq: 3, timeNs: '3', pc: '0x11', resolution: { status: 'unmapped' } },
+    { sample: 3, segment: 2, lane: 1, seq: 4, timeNs: '4', pc: '0x12', resolution: { status: 'resolved' } },
+  ];
+  source.sampleSegments = [
+    { segment: 1, lane: 1, startSeq: 2, endSeq: 3, points: 1, byStatus: { resolved: 1 } },
+    { segment: 2, lane: 2, startSeq: 4, endSeq: 5, points: 1, byStatus: { unmapped: 1 } },
+  ];
+  const snapshot = { report: source, digest: 'receipt' };
+  const laneOne = pageOf(snapshot, 'samples', { lane: 1 });
+  assert.deepEqual(laneOne.items.map(row => row.sample), [1, 3]);
+  assert.equal(pageOf(snapshot, 'sampling').items.length, 2);
+  assert.throws(() => pageOf(snapshot, 'sampling', { lane: 1 }), { code: 'QUERY' });
+  assert.throws(() => pageOf(snapshot, 'unknown'), { code: 'QUERY' });
 });
 
 test('CLI rejects unknown, duplicate and malformed options before reading evidence', async t => {

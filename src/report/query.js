@@ -1,7 +1,7 @@
 import { requireEvidence } from '../errors.js';
 
 export function summaryOf({ report, digest }) {
-  const { workload, evidence, counts, coverage, lanes, mappings, metrics } = report;
+  const { workload, evidence, counts, coverage, lanes, mappings, metrics, sampling } = report;
   return {
     digest,
     workload,
@@ -10,6 +10,8 @@ export function summaryOf({ report, digest }) {
     coverage,
     lanes,
     mappingCount: mappings.length,
+    sampleCount: (report.samples ?? []).length,
+    sampling,
     metrics,
   };
 }
@@ -35,12 +37,16 @@ export function pageOf({ report, digest }, view, { lane, after = 0, limit = 50 }
     'QUERY', 'Invalid lane filter',
   );
   requireEvidence(
-    ['calls', 'mappings', 'diagnostics'].includes(view) && (view !== 'mappings' || lane === undefined),
+    ['calls', 'mappings', 'diagnostics', 'samples', 'sampling'].includes(view)
+      && (view !== 'mappings' && view !== 'sampling' || lane === undefined),
     'QUERY', 'Invalid archive view or lane filter',
   );
   const getSeq = view === 'calls' ? row => row.entrySeq
-    : view === 'mappings' ? row => row.loadSeq : row => row.seq;
-  const source = report[view];
+    : view === 'mappings' ? row => row.loadSeq
+      : view === 'sampling' ? row => row.segment
+        : view === 'samples' ? row => row.seq
+          : row => row.seq;
+  const source = report[view === 'sampling' ? 'sampleSegments' : view];
   const result = [];
   let nextAfter = null;
   for (let i = pageStart(source, after, getSeq); i < source.length; i += 1) {

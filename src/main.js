@@ -11,7 +11,7 @@ const HELP = [
   '  ingest --store DIR --capture FILE --catalog FILE --workload NAME',
   '  list --store DIR',
   '  show --store DIR --session ID',
-  '  read --store DIR --session ID --view calls|mappings|diagnostics [--lane N] [--after SEQ] [--limit N]',
+  '  read --store DIR --session ID --view calls|mappings|diagnostics|samples|sampling [--lane N] [--after SEQ] [--limit N]',
   '  verify --store DIR --session ID [--expect SHA256] [--capture FILE --catalog FILE]',
   '  compare --store DIR --baseline ID --candidate ID',
 ].join('\n');

@@ -41,7 +41,8 @@ function parseEnvelope(bytes, session) {
       && typeof item.report?.workload === 'string'
       && Array.isArray(item.report.mappings) && Array.isArray(item.report.calls)
       && Array.isArray(item.report.metrics) && Array.isArray(item.report.diagnostics)
-      && Array.isArray(item.report.lanes),
+      && Array.isArray(item.report.lanes) && Array.isArray(item.report.samples)
+      && Array.isArray(item.report.sampleSegments),
     'ARCHIVE_FORMAT', 'Invalid snapshot envelope or session mismatch',
   );
   const encoded = envelope(item.report);

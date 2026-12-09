@@ -19,6 +19,9 @@ const DEFINITIONS = new Map([
   [3, { kind: 'enter', bytes: 12, system: false }],
   [4, { kind: 'exit', bytes: 4, system: false }],
   [5, { kind: 'loss', bytes: 4, system: false }],
+  [6, { kind: 'sample', bytes: 8, system: false }],
+  [7, { kind: 'sample-enable', bytes: 8, system: false }],
+  [8, { kind: 'sample-disable', bytes: 0, system: false }],
   [255, { kind: 'seal', bytes: 36, system: true }],
 ]);
 
@@ -71,6 +74,17 @@ export function parsePayload(frame, payload) {
   const { kind, seq, time, lane, offset } = frame;
   const event = { kind, seq, time, lane };
   const location = { offset, seq };
+  if (kind === 'sample-disable') {
+    return event;
+  }
+  if (kind === 'sample') {
+    return { ...event, pc: payload.readBigUInt64LE(0) };
+  }
+  if (kind === 'sample-enable') {
+    const intervalNs = payload.readBigUInt64LE(0);
+    requireEvidence(intervalNs !== 0n, 'PAYLOAD', 'Sampling interval must be nonzero', location);
+    return { ...event, intervalNs };
+  }
   const id = payload.readUInt32LE(0);
   if (kind === 'seal') {
     return { ...event, count: id, digest: payload.subarray(4).toString('hex') };
@@ -144,6 +158,17 @@ function payloadFor(event, kindId) {
       break;
     case 'loss':
       payload.writeUInt32LE(positiveId(event.dropped, 'loss count'));
+      break;
+    case 'sample':
+      payload.writeBigUInt64LE(BigInt(unsigned(event.pc, MAX_U64, 'program counter')), 0);
+      break;
+    case 'sample-enable': {
+      const interval = BigInt(unsigned(event.intervalNs, MAX_U64, 'sampling interval'));
+      requireEvidence(interval !== 0n, 'SAMPLING_INTERVAL', 'Sampling interval must be nonzero');
+      payload.writeBigUInt64LE(interval, 0);
+      break;
+    }
+    case 'sample-disable':
       break;
     case 'seal':
       payload.writeUInt32LE(event.count);

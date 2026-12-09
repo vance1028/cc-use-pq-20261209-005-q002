@@ -67,12 +67,53 @@ function parseTrace(stdout, artifact) {
   return { events, values };
 }
 
+export function shiftClock(deltaNs) {
+  const delta = BigInt(deltaNs);
+  return events => events.map(event => ({ ...event, time: event.time + delta }));
+}
+
+export function withSampling(intervalNs, pointOffsets, anchorNs) {
+  return function sample(events) {
+    const firstCall = events.findIndex(event => event.kind === 'enter');
+    if (firstCall < 0) throw new Error('Fixture produced no instrumented call');
+    const lastCall = events.findLastIndex(event => event.kind === 'exit');
+    const start = anchorNs === undefined ? events[firstCall].time : BigInt(anchorNs);
+    const end = events[lastCall].time;
+    const basePc = events[firstCall].pc;
+    const synthetic = [
+      { kind: 'sample-enable', time: start, lane: 1, intervalNs: BigInt(intervalNs) },
+      ...pointOffsets.map((offset, index) => ({
+        kind: 'sample',
+        time: start + BigInt(offset),
+        lane: 1,
+        pc: basePc + BigInt(index),
+      })),
+      { kind: 'sample-disable', time: end, lane: 1 },
+    ];
+    const merged = [
+      ...events.slice(0, firstCall),
+      ...synthetic,
+      ...events.slice(firstCall),
+    ];
+    return merged
+      .map((event, index) => ({ event, index }))
+      .sort((left, right) =>
+        left.event.time < right.event.time ? -1
+          : left.event.time > right.event.time ? 1
+            : left.index - right.index,
+      )
+      .map(({ event }) => event);
+  };
+}
+
 export async function recordWorkload(root, workload, index, session, transform = events => events) {
   const variant = workload.variants[index];
   const stdout = execFileSync(workload.driver, [variant.file], { encoding: 'utf8' });
-  const { events, values } = parseTrace(stdout, variant.digest);
+  const trace = parseTrace(stdout, variant.digest);
+  const values = trace.values;
+  const events = transform(trace.events);
   const capture = join(root, session + '.ctrc');
-  await writeFile(capture, encodeCapture(session, transform(events)));
+  await writeFile(capture, encodeCapture(session, events));
   return { capture, catalog: workload.catalog, workload: 'three-readings-v1', values, events };
 }
 

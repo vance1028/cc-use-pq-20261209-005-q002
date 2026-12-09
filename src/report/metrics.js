@@ -94,6 +94,10 @@ export function projectMetrics(replay) {
       notices: [...notices].sort(([a], [b]) => ordered(a, b))
         .map(([code, count]) => ({ code, count })),
     },
+    sampling: replay.sampling ?? {
+      totals: { segments: 0, points: 0, byStatus: {} },
+      lanes: [],
+    },
     metrics,
   };
 }
@@ -148,6 +152,121 @@ function compareGroup(before, after, canCompare) {
   };
 }
 
+function segmentWindow(segment, report) {
+  const start = BigInt(segment.startNs);
+  const end = segment.endNs === null ? BigInt(report.evidence.lastNs) : BigInt(segment.endNs);
+  return { start, end };
+}
+
+function pointBasisKey(point) {
+  const { resolution } = point;
+  if (resolution.status !== 'resolved') return null;
+  return JSON.stringify([resolution.component, resolution.symbol.name]);
+}
+
+function collectSampleBasis(report) {
+  const points = report.samples ?? [];
+  const byKey = new Map();
+  for (const point of points) {
+    const key = pointBasisKey(point);
+    if (!key) continue;
+    let entry = byKey.get(key);
+    if (!entry) {
+      entry = { component: point.resolution.component, symbol: point.resolution.symbol.name, points: [] };
+      byKey.set(key, entry);
+    }
+    entry.points.push(point);
+  }
+  return byKey;
+}
+
+function commonWindows(baseline, candidate) {
+  const baselineSegments = baseline.sampleSegments ?? [];
+  const candidateSegments = candidate.sampleSegments ?? [];
+  const lanes = new Set([
+    ...baselineSegments.map(segment => segment.lane),
+    ...candidateSegments.map(segment => segment.lane),
+  ]);
+  const windows = [];
+  for (const lane of [...lanes].sort((a, b) => a - b)) {
+    const left = baselineSegments.filter(segment => segment.lane === lane);
+    const right = candidateSegments.filter(segment => segment.lane === lane);
+    for (const before of left) {
+      const leftWindow = segmentWindow(before, baseline);
+      for (const after of right) {
+        const rightWindow = segmentWindow(after, candidate);
+        const start = leftWindow.start > rightWindow.start ? leftWindow.start : rightWindow.start;
+        const end = leftWindow.end < rightWindow.end ? leftWindow.end : rightWindow.end;
+        if (end <= start) continue;
+        windows.push({
+          lane,
+          startNs: start.toString(),
+          endNs: end.toString(),
+          intervalMismatch: before.intervalNs !== after.intervalNs,
+          baseline: { segment: before.segment, intervalNs: before.intervalNs },
+          candidate: { segment: after.segment, intervalNs: after.intervalNs },
+        });
+      }
+    }
+  }
+  return windows;
+}
+
+function basisForSymbol(component, symbol, sampleBasis, windows, side) {
+  const key = JSON.stringify([component, symbol]);
+  const entry = sampleBasis.get(key);
+  if (!entry || entry.points.length === 0) return { status: 'none' };
+  const points = entry.points;
+  const windowsWithPoint = windows.filter(window =>
+    points.some(point => {
+      if (point.lane !== window.lane) return false;
+      const time = BigInt(point.timeNs);
+      return time >= BigInt(window.startNs) && time < BigInt(window.endNs);
+    }),
+  );
+  if (windowsWithPoint.length === 0) return { status: side + '-only', points: points.length };
+  const intervals = new Set();
+  for (const window of windowsWithPoint) intervals.add(window[side].intervalNs);
+  return {
+    status: 'shared',
+    points: points.length,
+    sharedWindows: windowsWithPoint.map(window => ({
+      lane: window.lane,
+      startNs: window.startNs,
+      endNs: window.endNs,
+      intervalMismatch: window.intervalMismatch,
+      intervalNs: [...intervals].sort()[0],
+    })),
+  };
+}
+
+function limitationsFor(status, baselineBasis, candidateBasis) {
+  const limitations = [];
+  if (status === 'ambiguous-identity') {
+    limitations.push({ area: 'identity', reason: 'component and symbol do not identify a single artifact on one side' });
+  }
+  if (status === 'evidence-limited') {
+    limitations.push({ area: 'call-timing', reason: 'complete call coverage is missing or ambiguous, so exact duration deltas are not provable' });
+  }
+  if (status === 'newly-observed') limitations.push({ area: 'baseline-observation', reason: 'baseline has no observed call' });
+  if (status === 'no-longer-observed') limitations.push({ area: 'candidate-observation', reason: 'candidate has no observed call' });
+  if (baselineBasis.status !== 'shared' || candidateBasis.status !== 'shared') {
+    limitations.push({
+      area: 'sampling-basis',
+      reason: 'no shared enabled sampling window carries resolved points for this symbol on both captures',
+    });
+  }
+  return limitations;
+}
+
+function combinedBasisStatus(baselineBasis, candidateBasis) {
+  if (baselineBasis.status === 'shared' && candidateBasis.status === 'shared') return 'shared';
+  if (baselineBasis.status === 'none' && candidateBasis.status === 'none') return 'none';
+  if (baselineBasis.status === 'none') return 'candidate-only';
+  if (candidateBasis.status === 'none') return 'baseline-only';
+  return 'no-shared-window';
+}
+
 export function compareReports(baseline, candidate) {
   requireEvidence(
     baseline.workload === candidate.workload && baseline.evidence.clock === candidate.evidence.clock,
@@ -157,17 +276,50 @@ export function compareReports(baseline, candidate) {
   const candidateGroups = byLogicalSymbol(candidate.metrics);
   const keys = new Set([...baseGroups.keys(), ...candidateGroups.keys()]);
   const canCompare = baseline.coverage.state === 'complete' && candidate.coverage.state === 'complete';
+  const windows = commonWindows(baseline, candidate);
+  const baselineSamples = collectSampleBasis(baseline);
+  const candidateSamples = collectSampleBasis(candidate);
   const groups = [...keys].sort(ordered).map(key => {
     const [component, symbol] = JSON.parse(key);
     const before = baseGroups.get(key) ?? [];
     const after = candidateGroups.get(key) ?? [];
-    return { component, symbol, before, after, ...compareGroup(before, after, canCompare) };
+    const timing = compareGroup(before, after, canCompare);
+    const baselineBasis = basisForSymbol(component, symbol, baselineSamples, windows, 'baseline');
+    const candidateBasis = basisForSymbol(component, symbol, candidateSamples, windows, 'candidate');
+    const limitations = limitationsFor(timing.status, baselineBasis, candidateBasis);
+    return {
+      component,
+      symbol,
+      before,
+      after,
+      ...timing,
+      sampleBasis: {
+        status: combinedBasisStatus(baselineBasis, candidateBasis),
+        baseline: baselineBasis,
+        candidate: candidateBasis,
+      },
+      ...(limitations.length ? { limitations } : {}),
+    };
   });
   return {
     workload: baseline.workload,
     clock: baseline.evidence.clock,
-    baseline: { session: baseline.evidence.session, coverage: baseline.coverage },
-    candidate: { session: candidate.evidence.session, coverage: candidate.coverage },
+    baseline: {
+      session: baseline.evidence.session,
+      coverage: baseline.coverage,
+      sampling: baseline.sampling ?? { totals: { segments: 0, points: 0, byStatus: {} }, lanes: [] },
+    },
+    candidate: {
+      session: candidate.evidence.session,
+      coverage: candidate.coverage,
+      sampling: candidate.sampling ?? { totals: { segments: 0, points: 0, byStatus: {} }, lanes: [] },
+    },
+    samplingBasis: {
+      state: windows.length === 0
+        ? (baselineSamples.size === 0 && candidateSamples.size === 0 ? 'unsampled' : 'no-common-basis')
+        : 'shared',
+      commonWindows: windows,
+    },
     groups,
   };
 }

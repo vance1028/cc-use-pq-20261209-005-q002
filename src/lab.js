@@ -30,7 +30,13 @@ export async function analyze({ capture, catalog, workload }) {
 export async function ingest(archive, request) {
   const report = await analyze(request);
   const { counts, coverage } = report;
-  return { ...await archive.store(report), counts, coverage };
+  return {
+    ...await archive.store(report),
+    counts,
+    coverage,
+    sampleCount: report.samples.length,
+    sampling: report.sampling,
+  };
 }
 
 export async function compare(archive, baseline, candidate) {
